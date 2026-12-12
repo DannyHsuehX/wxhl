@@ -3,26 +3,305 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta http-equiv="refresh" content="0; url=fengzx/1212.html" />
-  <title>高中物理立体受力分析 →</title>
+  <title>高中物理立体受力分析 · 可视化案例库</title>
   <style>
-    body {
-      margin: 0;
-      min-height: 100vh;
-      display: grid;
-      place-items: center;
-      background: #0f172a;
-      color: #94a3b8;
-      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
-      font-size: 14px;
+    :root {
+      --color-bg: #0f172a;
+      --color-surface: #1e293b;
+      --color-surface-hi: #263449;
+      --color-border: #334155;
+      --color-text: #e2e8f0;
+      --color-text-dim: #94a3b8;
+      --color-faint: #64748b;
+      --color-accent: #38bdf8;
+      --color-accent-warm: #fbbf24;
+
+      --space-section: clamp(2.5rem, 2rem + 3vw, 5rem);
+      --radius-card: 10px;
+
+      --duration-fast: 150ms;
+      --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
     }
-    a { color: #38bdf8; }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      min-height: 100vh;
+      background:
+        radial-gradient(1200px 600px at 15% -10%, #1e3a5f 0%, transparent 60%),
+        var(--color-bg);
+      color: var(--color-text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+        "PingFang SC", "Microsoft YaHei", sans-serif;
+      line-height: 1.6;
+    }
+
+    .wrap {
+      max-width: 940px;
+      margin: 0 auto;
+      padding: var(--space-section) clamp(1.25rem, 1rem + 3vw, 3rem);
+    }
+
+    header { margin-bottom: var(--space-section); }
+
+    .eyebrow {
+      font-size: 12px;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: var(--color-accent);
+      margin-bottom: 14px;
+    }
+
+    h1 {
+      font-size: clamp(1.9rem, 1.2rem + 3.2vw, 3.1rem);
+      line-height: 1.15;
+      letter-spacing: -0.02em;
+      font-weight: 700;
+      margin-bottom: 16px;
+    }
+
+    h1 .thin { color: var(--color-text-dim); font-weight: 300; }
+
+    .lede {
+      font-size: clamp(0.95rem, 0.9rem + 0.3vw, 1.05rem);
+      color: var(--color-text-dim);
+      max-width: 62ch;
+    }
+
+    .rule {
+      height: 1px;
+      border: 0;
+      margin: clamp(2rem, 1.5rem + 2vw, 3rem) 0;
+      background: linear-gradient(90deg, var(--color-border), transparent);
+    }
+
+    .section-label {
+      font-size: 12px;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: var(--color-faint);
+      margin-bottom: 18px;
+    }
+
+    .cards {
+      display: grid;
+      gap: 16px;
+      grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+    }
+
+    .card {
+      position: relative;
+      background: var(--color-surface);
+      border: 1px solid var(--color-border);
+      border-radius: var(--radius-card);
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      transition:
+        transform var(--duration-fast) var(--ease-out-expo),
+        border-color var(--duration-fast) var(--ease-out-expo),
+        background var(--duration-fast) var(--ease-out-expo);
+    }
+
+    .card:hover {
+      transform: translateY(-2px);
+      border-color: var(--color-accent);
+      background: var(--color-surface-hi);
+    }
+
+    .card:focus-within {
+      border-color: var(--color-accent);
+      outline: 2px solid rgba(56, 189, 248, 0.35);
+      outline-offset: 2px;
+    }
+
+    .card-head {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .student {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--color-accent-warm);
+      background: rgba(251, 191, 36, 0.1);
+      border: 1px solid rgba(251, 191, 36, 0.3);
+      border-radius: 5px;
+      padding: 2px 8px;
+    }
+
+    .date {
+      font-size: 12.5px;
+      color: var(--color-faint);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .card h2 {
+      font-size: 1.08rem;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+
+    .card p {
+      font-size: 13.5px;
+      color: var(--color-text-dim);
+      flex: 1;
+    }
+
+    .links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding-top: 4px;
+      border-top: 1px solid var(--color-border);
+      margin-top: 4px;
+      padding-top: 14px;
+    }
+
+    .links a {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 13px;
+      text-decoration: none;
+      color: var(--color-text);
+      background: #334155;
+      border: 1px solid #475569;
+      border-radius: 6px;
+      padding: 6px 11px;
+      transition:
+        background var(--duration-fast) var(--ease-out-expo),
+        border-color var(--duration-fast) var(--ease-out-expo),
+        color var(--duration-fast) var(--ease-out-expo);
+    }
+
+    .links a:hover {
+      background: #0284c7;
+      border-color: var(--color-accent);
+      color: #f8fafc;
+    }
+
+    .links a:active { transform: translateY(1px); }
+
+    .links a:focus-visible {
+      outline: 2px solid var(--color-accent);
+      outline-offset: 2px;
+    }
+
+    .links a .arrow { color: var(--color-accent); }
+    .links a:hover .arrow { color: #f8fafc; }
+
+    footer {
+      margin-top: var(--space-section);
+      padding-top: 20px;
+      border-top: 1px solid var(--color-border);
+      font-size: 12.5px;
+      color: var(--color-faint);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 20px;
+    }
+
+    footer code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      color: var(--color-text-dim);
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .card, .links a { transition: none; }
+      .card:hover { transform: none; }
+    }
   </style>
 </head>
 <body>
-  <p>正在跳转到受力分析页面… 若未自动跳转，请<a href="fengzx/1212.html">点击这里</a>。</p>
+  <div class="wrap">
+    <header>
+      <div class="eyebrow">高中物理 · 立体受力分析</div>
+      <h1>受力分析可视化 <span class="thin">案例库</span></h1>
+      <p class="lede">
+        把「斜面 + 挡板」这类立体受力分析题做成可交互的 3D 矢量图。
+        所有力箭头<strong style="color:#e2e8f0;font-weight:600">严格按同一比例尺</strong>绘制
+        （设 mg = 1.00 单位），箭头长度就是力的真实比值 —— 可以直接用眼睛量。
+      </p>
+    </header>
+
+    <hr class="rule" />
+
+    <main>
+      <section aria-labelledby="cases-label">
+        <div class="section-label" id="cases-label">案例</div>
+        <div class="cards" id="cards"></div>
+      </section>
+    </main>
+
+    <footer>
+      <span>基于 <code>three.js 0.169.0</code> · 无构建步骤 · 单文件 HTML</span>
+      <span>GitHub Pages 托管</span>
+    </footer>
+  </div>
+
   <script>
-    location.replace('fengzx/1212.html');
+    // 新增学生时，在这里追加一条即可（目录页与仓库结构一一对应）
+    const CASES = [
+      {
+        student: 'fengzx',
+        date: '12 月 12 日',
+        title: '立体受力分析：斜面 + 挡板',
+        desc:
+          '滑块调坡面倾角 θ 与动摩擦因数 μ，实时看五个真实受力（mg、N₁、N₂、f₁、f₂、F合）' +
+          '和重力两次正交分解的严格比例矢量；可切换三个预设视角、逐个开关任意力矢量。',
+        links: [
+          { label: '受力分析可视化', href: 'fengzx/1212.html', arrow: true },
+          {
+            label: '原题卷（2025 山东卷 · 空白卷）',
+            href: 'fengzx/2025%E5%B9%B4%E9%AB%98%E8%80%83%E7%89%A9%E7%90%86%E8%AF%95%E5%8D%B7%EF%BC%88%E5%B1%B1%E4%B8%9C%E5%8D%B7%EF%BC%89%EF%BC%88%E7%A9%BA%E7%99%BD%E5%8D%B7%EF%BC%89_20261212233752.pdf',
+          },
+        ],
+      },
+    ];
+
+    const cards = document.getElementById('cards');
+
+    CASES.forEach((c) => {
+      const card = document.createElement('article');
+      card.className = 'card';
+
+      const head = document.createElement('div');
+      head.className = 'card-head';
+      head.innerHTML =
+        '<span class="student"></span><span class="date"></span>';
+      head.querySelector('.student').textContent = c.student;
+      head.querySelector('.date').textContent = c.date;
+
+      const h2 = document.createElement('h2');
+      h2.textContent = c.title;
+
+      const p = document.createElement('p');
+      p.textContent = c.desc;
+
+      const links = document.createElement('div');
+      links.className = 'links';
+      c.links.forEach((l) => {
+        const a = document.createElement('a');
+        a.href = l.href;
+        if (l.arrow) {
+          const span = document.createElement('span');
+          span.className = 'arrow';
+          span.textContent = '→';
+          a.appendChild(span);
+        }
+        a.appendChild(document.createTextNode(l.label));
+        links.appendChild(a);
+      });
+
+      card.append(head, h2, p, links);
+      cards.appendChild(card);
+    });
   </script>
 </body>
 </html>
