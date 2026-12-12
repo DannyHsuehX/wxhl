@@ -1,0 +1,8 @@
+# 本地工具产生的临时文件
+.playwright-mcp/
+
+# 本机 Claude Code 的个人权限配置，不应上传
+.claude/
+
+# macOS
+.DS_Store
