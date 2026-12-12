@@ -14,6 +14,9 @@
 wxhl/
 ├── index.html      # 目录页：列出所有学生及其可视化入口
 ├── README.md
+├── vendor/         # three.js 本体（所有学生共用一份，不依赖境外 CDN）
+│   ├── three.module.min.js
+│   └── addons/controls/OrbitControls.js
 └── fengzx/
     ├── 1212.html   # 单文件应用：three.js + 原生 JS，无构建步骤
     └── 2025年高考物理试卷（山东卷）（空白卷）_20261212233752.pdf
@@ -78,7 +81,9 @@ a = g[sinθ cosθ − μ(cosθ + sin²θ)]
 
 ## 本地运行
 
-`three.js` 通过 CDN（unpkg）+ importmap 加载，**不需要 npm install，也不需要构建**。
+`three.js` 已**下载到仓库本地**（`vendor/` 目录），通过 importmap 引用，**不依赖任何境外 CDN** —— 在国内网络下打开也不会卡在 CDN 上、不会白屏。
+
+**不需要 npm install，也不需要构建。**
 
 最简单的方式 —— 直接用浏览器打开：
 
@@ -99,11 +104,26 @@ python3 -m http.server 8899
 
 | 项 | 值 |
 |---|---|
-| three.js | `0.169.0`（CDN，无需安装） |
+| three.js | `0.169.0` —— **本地 vendor**（`vendor/three.module.min.js`，压缩版 671KB） |
+| 附加模块 | `vendor/addons/controls/OrbitControls.js`（31KB） |
 | 渲染 | WebGL，`OrbitControls` 轨道控制 |
 | 语言 | 原生 ES Module JavaScript，无框架 |
-| 构建 | 无 —— 单个 `.html` 直接部署 |
+| 构建 | 无 —— 改完直接提交，GitHub Pages 自动部署 |
 | 部署 | GitHub Pages（`main` 分支根目录） |
+
+### 为什么把 three.js 放进仓库
+
+实测国内访问速度（从国内网络实测）：
+
+| 资源 | 首字节耗时 |
+|---|---|
+| GitHub Pages 站点本身 | **0.79s** |
+| unpkg（境外 CDN） | 5.35s ← 原本的瓶颈 |
+| jsdelivr（境外 CDN） | 3.08s |
+
+GitHub Pages 本身国内直连没问题，**但境外 CDN 很慢**。把 three.js 放进仓库后，所有资源都从同一个 Fastly 节点发出，稳定在 1 秒内，且不依赖任何第三方的存续。
+
+> 后续升级 three.js 版本时，替换 `vendor/` 下对应文件即可，页面代码无需改动。
 
 ---
 
@@ -114,6 +134,7 @@ python3 -m http.server 8899
 ```text
 wxhl/
 ├── index.html      # 目录页：列出所有学生及其可视化入口
+├── vendor/         # three.js 本体，所有学生共用一份
 └── <学生名>/
     ├── <日期>.html # 该学生的可视化单文件
     └── *.pdf       # 原题卷
@@ -124,7 +145,20 @@ wxhl/
 **新增一个学生时：**
 
 1. 新建 `<学生名>/` 目录，把可视化 HTML 和原题卷放进去
-2. 在根目录 `index.html` 的 `CASES` 数组里追加一条（学生名、日期、标题、说明、链接）
-3. 提交推送，GitHub Pages 自动重新部署
+2. 在页面的 importmap 里指向共享的 `vendor/`（路径是 `../vendor/`，因为页面在 `<学生名>/` 下）：
+
+   ```html
+   <script type="importmap">
+     {
+       "imports": {
+         "three": "../vendor/three.module.min.js",
+         "three/addons/": "../vendor/addons/"
+       }
+     }
+   </script>
+   ```
+
+3. 在根目录 `index.html` 的 `CASES` 数组里追加一条（学生名、日期、标题、说明、链接）
+4. 提交推送，GitHub Pages 自动重新部署
 
 根目录 `index.html` 是纯静态页面，无需构建；`CASES` 里每条记录对应一个学生卡片，链接直接指向该学生目录下的文件。
