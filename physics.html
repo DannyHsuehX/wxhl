@@ -8,6 +8,8 @@
   <!-- 依赖：JSZip（解析 docx 压缩包） + docx-preview（渲染） -->
   <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/docx-preview@0.3.2/dist/docx-preview.min.js"></script>
+  <!-- 本地：把 MathType / 公式编辑器 3.0 的 WMF 公式预览图解码成 SVG -->
+  <script src="wmf-to-svg.js"></script>
 
   <style>
     * { box-sizing: border-box; }
@@ -169,6 +171,14 @@
       debug: false
     };
 
+    /* 错误信息等外部文本进 innerHTML 前先转义。
+       用运行时构造的数字字符引用，源码里不写实体字面量。 */
+    function escapeHtml(s) {
+      return String(s).replace(/[&<>"']/g, function (c) {
+        return '&#' + c.charCodeAt(0) + ';';
+      });
+    }
+
     function setStatus(text) {
       statusEl.textContent = text;
     }
@@ -183,6 +193,120 @@
       zoomLabel.textContent = Math.round(zoom * 100) + '%';
     }
 
+    /* ====== 公式预处理 ======
+       Word 里的公式多是 MathType / 公式编辑器 3.0 的 OLE 对象（<w:object>），
+       docx-preview 完全不解析这个标签，所以公式一片空白；就算解析了，
+       它引用的 WMF 预览图浏览器也画不出来。
+       这里做两件事：把 <w:object> 改写成 docx-preview 认得的 <w:pict>，
+       并把每个 WMF 解码成 SVG，渲染完再换进页面。 */
+    async function prepareDocx(file) {
+      const zip = await JSZip.loadAsync(file);
+      const svgByPath = Object.create(null);
+      let formulaCount = 0;
+
+      // 1) 解码所有 WMF 公式预览图
+      const wmfFiles = Object.keys(zip.files).filter(
+        (p) => /word\/media\/[^/]+\.wmf$/i.test(p) && !zip.files[p].dir
+      );
+      for (const path of wmfFiles) {
+        try {
+          const bytes = await zip.files[path].async('uint8array');
+          const decoded = window.WmfToSvg && window.WmfToSvg.decode(bytes);
+          if (decoded && decoded.svg) {
+            svgByPath[path] = decoded.svg;
+            formulaCount++;
+          }
+        } catch (e) {
+          console.warn('WMF 解码失败：', path, e);
+        }
+      }
+
+      // 2) <w:object> → <w:pict>，让 docx-preview 至少留下占位符
+      const docPath = 'word/document.xml';
+      const relPath = 'word/_rels/document.xml.rels';
+      const order = [];            // 按文档顺序记录每个公式的 SVG
+      if (zip.file(docPath)) {
+        const xml = await zip.file(docPath).async('string');
+        const relsXml = zip.file(relPath) ? await zip.file(relPath).async('string') : '';
+        const relMap = Object.create(null);
+        const relRe = /Id="([^"]+)"[^>]*Target="([^"]+)"/g;
+        let m;
+        while ((m = relRe.exec(relsXml)) !== null) relMap[m[1]] = m[2];
+
+        const rewritten = xml.replace(/<w:object>([\s\S]*?)<\/w:object>/g, function (all, inner) {
+          // 只保留 v:shape（含尺寸 style 与 v:imagedata），丢掉 v:shapetype / o:OLEObject
+          const shape = inner.match(/<v:shape\s+id="_x0000_i[^"]*"[\s\S]*?<\/v:shape>/);
+          if (!shape) return all;
+          const idMatch = shape[0].match(/<v:imagedata[^>]*r:id="([^"]+)"/);
+          const target = idMatch ? relMap[idMatch[1]] : null;
+          const relPath2 = target ? 'word/' + target.replace(/^\.\//, '') : null;
+          const svg = relPath2 ? svgByPath[relPath2] : null;
+          if (!svg) return all;
+
+          // 在 style 里埋一个序号标记：docx-preview 会把 VML 的 style 原样透传到
+          // 生成的 <svg> 上，这样渲染后能精确找回每个公式该占的位置，
+          // 不会被页眉/装饰用的其它 VML 元素挤偏。
+          const idx = order.length;
+          order.push(svg);
+          let shape2 = shape[0];
+          const stMatch = shape2.match(/\sstyle="([^"]*)"/);
+          if (stMatch) {
+            shape2 = shape2.replace(stMatch[0], ' style="' + stMatch[1] + ';--wmf-idx:' + idx + ';"');
+          } else {
+            shape2 = shape2.replace(/^<v:shape/, '<v:shape style="--wmf-idx:' + idx + ';"');
+          }
+          return '<w:pict>' + shape2 + '</w:pict>';
+        });
+        if (rewritten !== xml) zip.file(docPath, rewritten);
+      }
+
+      // 3) 把 WMF 条目换成 SVG 字节，避免别处再引用到 WMF
+      for (const path of Object.keys(svgByPath)) {
+        zip.file(path, svgByPath[path]);
+      }
+
+      const out = await zip.generateAsync({
+        type: 'blob',
+        mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      });
+      return { blob: out, svgs: order, formulaCount: formulaCount };
+    }
+
+    /* ====== 公式后处理：把占位符换成内联 SVG ====== */
+    function replaceFormulaPlaceholders(svgs) {
+      // 靠预处理时埋进 VML style 的 --wmf-idx:序号 精确找回每个公式的位置。
+      // 不能用 DOM 顺序推断：页眉/装饰里的其它 VML 元素会把顺序挤偏。
+      let replaced = 0;
+      for (let i = 0; i < svgs.length; i++) {
+        // 末尾补分号，避免 --wmf:1 误匹配到 --wmf:11
+        const marker = '--wmf-idx:' + i + ';';
+        const nodes = viewer.querySelectorAll('svg[style*="' + marker + '"]');
+        if (!nodes.length) continue;
+        const container = nodes[0];
+        const style = (container.getAttribute('style') || '')
+          .replace(marker, '')
+          .replace(/--wmf-idx:\d+;?/, '');
+        const holder = document.createElement('div');
+        holder.innerHTML = svgs[i];
+        const el = holder.firstElementChild;
+        if (!el) continue;
+        el.setAttribute(
+          'style',
+          style + ';display:inline-block;vertical-align:middle;overflow:visible'
+        );
+        container.parentNode.replaceChild(el, container);
+        // docx-preview 给每个 VML 图片套了块级 <div>，会让公式独占一行。
+        // 改成行内，公式才能像在 Word 里那样嵌在句中。
+        const wrap = el.parentNode;
+        if (wrap && wrap !== viewer && wrap.tagName === 'DIV') {
+          wrap.style.display = 'inline';
+          wrap.style.verticalAlign = 'middle';
+        }
+        replaced++;
+      }
+      return replaced;
+    }
+
     /* ====== 核心：渲染 docx ====== */
     async function renderDocx(blob, name) {
       if (!window.docx) {
@@ -194,20 +318,43 @@
         return;
       }
 
-      setStatus('正在渲染…');
+      setStatus('正在解析公式…');
       viewer.innerHTML = '';
 
       try {
-        await window.docx.renderAsync(blob, viewer, null, renderOptions);
+        let renderBlob = blob;
+        let svgs = [];
+        let formulaCount = 0;
+
+        // 公式预处理失败不能阻断正文渲染
+        try {
+          const prepared = await prepareDocx(blob);
+          renderBlob = prepared.blob;
+          svgs = prepared.svgs;
+          formulaCount = prepared.formulaCount;
+        } catch (e) {
+          console.warn('公式预处理失败，按原文渲染：', e);
+        }
+
+        setStatus('正在渲染…');
+        await window.docx.renderAsync(renderBlob, viewer, null, renderOptions);
+
+        let replaced = 0;
+        if (svgs.length) replaced = replaceFormulaPlaceholders(svgs);
+
         zoom = 1;
         applyZoom();
-        setStatus(name ? '已加载：' + name : '加载完成');
+
+        const note = formulaCount
+          ? '，公式 ' + replaced + '/' + svgs.length + ' 个'
+          : '';
+        setStatus((name ? '已加载：' + name : '加载完成') + note);
       } catch (err) {
         console.error(err);
         setStatus('渲染失败');
         showPlaceholder(
           '<h2>❌ 渲染失败</h2>' +
-          '<p>' + (err && err.message ? err.message : '未知错误') + '</p>' +
+          '<p>' + escapeHtml(err && err.message ? err.message : '未知错误') + '</p>' +
           '<p>请确认这是一个有效的 <code>.docx</code> 文件（旧版 <code>.doc</code> 不支持）。</p>'
         );
       }
