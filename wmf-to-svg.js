@@ -55,13 +55,15 @@
      中文字体则是 GBK 双字节，要成对解码。 */
   // 字体名在 WMF 里是字节串：中文字体名是 GBK 双字节，latin-1 读出来是 0x80-0xFF 乱码。
   // 只要名字里出现高位字节，或出现 song/hei/simsun 等拉丁写法，就按 GBK 解码文本。
-  const CJK_FACE = /[\u0080-\u00ff\u4e00-\u9fff]|songti|simsun|simhei|nsimsun|song|hei|kai|fang|ming|gothic/i;
+  const CJK_FACE = /[\u0080-\u00ff\u4e00-\u9fff]|songti|simsun|simhei|nsimsun|dengxian|source han|noto sans (sc|tc|jp|kr)|noto serif (sc|tc)|song|hei|kai|fang|ming|gothic|yuanti|lanting|youyuan/i;
 
   function isSymbolFace(face) { return /symbol/i.test(face); }
   function isMtExtraFace(face) { return /mt extra/i.test(face); }
   function isCjkFace(face) { return CJK_FACE.test(face); }
 
   function mapChar(face, code) {
+    // C0 控制符不进 SVG 文本（可能让后续 XML 序列化非法）
+    if (code < 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d) return '';
     if (isMtExtraFace(face) && MTEXTRA_MAP[code] !== undefined) return MTEXTRA_MAP[code];
     if (isSymbolFace(face)) {
       return SYMBOL_MAP[code] !== undefined ? SYMBOL_MAP[code] : String.fromCharCode(code);
@@ -105,9 +107,6 @@
     return out;
   }
 
-  function mapString(face, bytes) {
-    return mapRun(face, bytes, null).map((r) => r.ch).join('');
-  }
 
   /* 公式字形来自用户自选的 docx，属不可信输入；写进 SVG 前必须转义。
      用运行时构造的数字字符引用（&#38; 之类），源码里不出现任何实体字面量，
@@ -134,8 +133,12 @@
     const buf = input instanceof Uint8Array ? input : new Uint8Array(input);
     const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
 
+    // 太短连 WMF 头都读不全：直接判为无法解码，不抛异常
+    if (buf.length < 6) return null;
+
     let pos = 0, box = null;
     if (buf.length > 22 && dv.getUint32(0, true) === 0x9AC6CDD7) {
+      if (buf.length < 22 + 4) return null;
       box = {
         left: dv.getInt16(6, true), top: dv.getInt16(8, true),
         right: dv.getInt16(10, true), bottom: dv.getInt16(12, true),
@@ -143,8 +146,10 @@
       };
       pos = 22;
     }
+    if (pos + 4 > buf.length) return null;
     const hdrWords = dv.getUint16(pos + 2, true);
     pos += hdrWords * 2;
+    if (!isFinite(pos) || pos < 0) return null;
 
     /* DC 状态 */
     const st = {
@@ -153,7 +158,11 @@
       textColor: '#000000', pen: { color: '#000000', width: 1 },
       cur: { x: 0, y: 0 }, charExtra: 0,
     };
-    const pens = [];    // SELECTOBJECT 句柄表（画笔）
+    const pens = [];
+    // WMF 对象句柄表。实测发现 MathType 的 SELECTOBJECT 句柄并非共享创建序号
+    // （同一文件里出现 0,1,0,1 却有 4 个字体对象），所以字体一律在创建时生效，
+    // 这里只让 SELECTOBJECT 去选画笔 —— 两种模式在实测语料上都正确。
+    const objects = [];
     const parts = [];   // SVG 元素
     const texts = [];   // 抽出的文本（用于校验）
 
@@ -198,20 +207,43 @@
             height: p16(0), width: p16(2), face,
             weight: p16(8), italic: p8(10), charset: p8(13),
           };
+          objects.push({ kind: 'font' });
           break;
         }
-        case F.CREATEPENINDIRECT:
-          pens.push({
-            style: b.length >= 4 ? dv.getUint32(pos + 6, true) : 0,
-            width: b.length >= 12 ? dv.getInt32(pos + 6 + 8, true) : 1,
-            color: b.length >= 16
-              ? '#' + (b[12] | (b[13] << 8) | (b[14] << 16)).toString(16).padStart(6, '0')
-              : '#000000',
-          });
+        case F.CREATEPENINDIRECT: {
+          // MathType 发出的是 Win16 的 10 字节 LogPen：
+          //   lopnStyle u16@0, lopnWidth.x i16@2, lopnWidth.y i16@4, lopnColor u32@6
+          // MS-WMF 的 32 位 LogPen 是 16 字节：PenStyle u32@0, Width POINT(8B)@4, Color u32@12
+          // 两种都支持，按长度区分。线宽必须取对，否则分数线会细到看不见。
+          let penStyle, penWidth, colorRef;
+          if (b.length >= 16) {
+            penStyle = dv.getUint32(pos + 6, true);
+            penWidth = Math.abs(dv.getInt32(pos + 6 + 4, true));
+            colorRef = dv.getUint32(pos + 6 + 12, true);
+          } else if (b.length >= 10) {
+            penStyle = dv.getUint16(pos + 6, true);
+            penWidth = Math.abs(dv.getInt16(pos + 6 + 2, true));
+            colorRef = dv.getUint32(pos + 6 + 6, true);
+          } else {
+            penStyle = 0; penWidth = 0; colorRef = 0;
+          }
+          // COLORREF 是 0x00BBGGRR
+          const pen = {
+            style: penStyle,
+            width: penWidth || 1,
+            color: '#' +
+              (colorRef & 0xff).toString(16).padStart(2, '0') +
+              ((colorRef >> 8) & 0xff).toString(16).padStart(2, '0') +
+              ((colorRef >> 16) & 0xff).toString(16).padStart(2, '0'),
+          };
+          pens.push(pen);
+          objects.push({ kind: 'pen', pen: pen });
+          st.pen = pen;
           break;
+        }
         case F.SELECTOBJECT: {
-          const h = p16(0);
-          if (pens[h]) st.pen = pens[h];
+          const o = objects[p16(0)];
+          if (o && o.kind === 'pen') st.pen = o.pen;
           break;
         }
         case F.MOVETO:
@@ -310,8 +342,9 @@
       vx = st.winOrg.x; vy = st.winOrg.y;
       w = st.winExt.x; h = st.winExt.y;
     }
-    if (!(w > 0)) w = (isFinite(maxX) ? maxX : 100) - (isFinite(minX) ? minX : 0) || 100;
-    if (!(h > 0)) h = (isFinite(maxY) ? maxY : 100) - (isFinite(minY) ? minY : 0) || 100;
+    // 画布尺寸非法（截断/损坏的 placeable 头）时按内容兜底
+    if (!(w > 0)) w = 100;
+    if (!(h > 0)) h = 100;
 
     const svg =
       `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${round(vx)} ${round(vy)} ${round(w)} ${round(h)}" ` +

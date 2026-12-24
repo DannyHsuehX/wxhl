@@ -199,77 +199,103 @@
        它引用的 WMF 预览图浏览器也画不出来。
        这里做两件事：把 <w:object> 改写成 docx-preview 认得的 <w:pict>，
        并把每个 WMF 解码成 SVG，渲染完再换进页面。 */
-    async function prepareDocx(file) {
-      const zip = await JSZip.loadAsync(file);
+    /* ---- 解码包内所有 WMF 公式预览图 ---- */
+    async function decodeWmfImages(zip) {
       const svgByPath = Object.create(null);
-      let formulaCount = 0;
-
-      // 1) 解码所有 WMF 公式预览图
-      const wmfFiles = Object.keys(zip.files).filter(
-        (p) => /word\/media\/[^/]+\.wmf$/i.test(p) && !zip.files[p].dir
-      );
-      for (const path of wmfFiles) {
+      const paths = Object.keys(zip.files).filter(function (p) {
+        return /word\/media\/[^/]+\.wmf$/i.test(p) && !zip.files[p].dir;
+      });
+      for (const path of paths) {
         try {
           const bytes = await zip.files[path].async('uint8array');
           const decoded = window.WmfToSvg && window.WmfToSvg.decode(bytes);
-          if (decoded && decoded.svg) {
-            svgByPath[path] = decoded.svg;
-            formulaCount++;
-          }
+          if (decoded && decoded.svg) svgByPath[path] = decoded.svg;
         } catch (e) {
           console.warn('WMF 解码失败：', path, e);
         }
       }
+      return svgByPath;
+    }
 
-      // 2) <w:object> → <w:pict>，让 docx-preview 至少留下占位符
-      const docPath = 'word/document.xml';
-      const relPath = 'word/_rels/document.xml.rels';
-      const order = [];            // 按文档顺序记录每个公式的 SVG
-      if (zip.file(docPath)) {
-        const xml = await zip.file(docPath).async('string');
-        const relsXml = zip.file(relPath) ? await zip.file(relPath).async('string') : '';
-        const relMap = Object.create(null);
-        const relRe = /Id="([^"]+)"[^>]*Target="([^"]+)"/g;
-        let m;
-        while ((m = relRe.exec(relsXml)) !== null) relMap[m[1]] = m[2];
-
-        const rewritten = xml.replace(/<w:object>([\s\S]*?)<\/w:object>/g, function (all, inner) {
-          // 只保留 v:shape（含尺寸 style 与 v:imagedata），丢掉 v:shapetype / o:OLEObject
-          const shape = inner.match(/<v:shape\s+id="_x0000_i[^"]*"[\s\S]*?<\/v:shape>/);
-          if (!shape) return all;
-          const idMatch = shape[0].match(/<v:imagedata[^>]*r:id="([^"]+)"/);
-          const target = idMatch ? relMap[idMatch[1]] : null;
-          const relPath2 = target ? 'word/' + target.replace(/^\.\//, '') : null;
-          const svg = relPath2 ? svgByPath[relPath2] : null;
-          if (!svg) return all;
-
-          // 在 style 里埋一个序号标记：docx-preview 会把 VML 的 style 原样透传到
-          // 生成的 <svg> 上，这样渲染后能精确找回每个公式该占的位置，
-          // 不会被页眉/装饰用的其它 VML 元素挤偏。
-          const idx = order.length;
-          order.push(svg);
-          let shape2 = shape[0];
-          const stMatch = shape2.match(/\sstyle="([^"]*)"/);
-          if (stMatch) {
-            shape2 = shape2.replace(stMatch[0], ' style="' + stMatch[1] + ';--wmf-idx:' + idx + ';"');
-          } else {
-            shape2 = shape2.replace(/^<v:shape/, '<v:shape style="--wmf-idx:' + idx + ';"');
-          }
-          return '<w:pict>' + shape2 + '</w:pict>';
-        });
-        if (rewritten !== xml) zip.file(docPath, rewritten);
+    /* ---- 从 rels 解析 Id -> Target。属性顺序不固定，逐个 Relationship 解析 ---- */
+    function parseRels(relsXml) {
+      const map = Object.create(null);
+      const tagRe = /<Relationship\b[^>]*\/?\s*>/g;
+      let tag;
+      while ((tag = tagRe.exec(relsXml)) !== null) {
+        const id = /\bId="([^"]*)"/.exec(tag[0]);
+        const target = /\bTarget="([^"]*)"/.exec(tag[0]);
+        if (id && target) map[id[1]] = target[1];
       }
+      return map;
+    }
 
-      // 3) 把 WMF 条目换成 SVG 字节，避免别处再引用到 WMF
-      for (const path of Object.keys(svgByPath)) {
-        zip.file(path, svgByPath[path]);
+    /* ---- 把 <w:object> 改写成 <w:pict>，并埋下 --wmf-idx 标记 ----
+       标签可能带属性（如 w:dxaOrig），v:shape 的 id 也不一定是第一个属性，
+       所以正则都放宽到「任意属性 + 顺序不限」，否则换份卷子公式会静默消失。 */
+    function rewriteObjects(xml, relMap, svgByPath, order) {
+      const OBJECT_RE = /<w:object\b[^>]*>([\s\S]*?)<\/w:object>/g;
+      const SHAPE_RE = /<v:shape\b[^>]*\bid="_x0000_i[^"]*"[^>]*>[\s\S]*?<\/v:shape>/;
+      const TOTAL_RE = /<w:object\b/g;
+
+      const total = (xml.match(TOTAL_RE) || []).length;
+
+      const rewritten = xml.replace(OBJECT_RE, function (all, inner) {
+        const shape = inner.match(SHAPE_RE);
+        if (!shape) return all;
+        const idMatch = /<v:imagedata[^>]*\br:id="([^"]+)"/.exec(shape[0])
+                     || /<v:imagedata[^>]*\br:embed="([^"]+)"/.exec(shape[0]);
+        const target = idMatch ? relMap[idMatch[1]] : null;
+        const mediaPath = target ? 'word/' + target.replace(/^\.\//, '') : null;
+        const svg = mediaPath ? svgByPath[mediaPath] : null;
+        if (!svg) return all;
+
+        // 在 style 里埋序号标记：docx-preview 会把 VML 的 style 原样透传到生成的
+        // <svg> 上，渲染后能精确找回每个公式该占的位置 —— 页眉/装饰里的其它 VML
+        // 元素会把「按 DOM 顺序推断」挤偏一格。
+        const idx = order.length;
+        order.push(svg);
+        const stMatch = /\sstyle="([^"]*)"/.exec(shape[0]);
+        const shape2 = stMatch
+          ? shape[0].replace(stMatch[0], ' style="' + stMatch[1] + ';--wmf-idx:' + idx + ';"')
+          : shape[0].replace(/^<v:shape/, '<v:shape style="--wmf-idx:' + idx + ';"');
+        return '<w:pict>' + shape2 + '</w:pict>';
+      });
+
+      return { xml: rewritten, total: total };
+    }
+
+    /* ====== 公式预处理 ======
+       Word 里的公式多是 MathType / 公式编辑器 3.0 的 OLE 对象（<w:object>），
+       docx-preview 完全不解析这个标签，所以公式一片空白；就算解析了，
+       它引用的 WMF 预览图浏览器也画不出来。 */
+    async function prepareDocx(file) {
+      const zip = await JSZip.loadAsync(file);
+      const svgByPath = await decodeWmfImages(zip);
+      const order = [];
+      let objectsTotal = 0;
+
+      // 正文、页眉、页脚、脚注、尾注、批注都可能带公式
+      const partRe = /^word\/(document|header\d*|footer\d*|footnotes|endnotes|comments)\.xml$/i;
+      for (const partPath of Object.keys(zip.files)) {
+        if (!partRe.test(partPath) || zip.files[partPath].dir) continue;
+
+        const xml = await zip.files[partPath].async('string');
+        const relPath = partPath.replace(/([^/]+)$/, '_rels/$1') + '.rels';
+        const relMap = zip.file(relPath)
+          ? parseRels(await zip.file(relPath).async('string'))
+          : Object.create(null);
+
+        const out = rewriteObjects(xml, relMap, svgByPath, order);
+        objectsTotal += out.total;
+        if (out.xml !== xml) zip.file(partPath, out.xml);
       }
 
       const out = await zip.generateAsync({
         type: 'blob',
         mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
       });
-      return { blob: out, svgs: order, formulaCount: formulaCount };
+      return { blob: out, svgs: order, objectsTotal: objectsTotal };
     }
 
     /* ====== 公式后处理：把占位符换成内联 SVG ====== */
@@ -324,14 +350,14 @@
       try {
         let renderBlob = blob;
         let svgs = [];
-        let formulaCount = 0;
+        let objectsTotal = 0;
 
         // 公式预处理失败不能阻断正文渲染
         try {
           const prepared = await prepareDocx(blob);
           renderBlob = prepared.blob;
           svgs = prepared.svgs;
-          formulaCount = prepared.formulaCount;
+          objectsTotal = prepared.objectsTotal;
         } catch (e) {
           console.warn('公式预处理失败，按原文渲染：', e);
         }
@@ -345,10 +371,14 @@
         zoom = 1;
         applyZoom();
 
-        const note = formulaCount
-          ? '，公式 ' + replaced + '/' + svgs.length + ' 个'
+        // 分母用 <w:object> 总数：只统计成功改写项会让漏切伪装成 100% 成功
+        const note = objectsTotal
+          ? '，公式 ' + replaced + '/' + objectsTotal + ' 个'
           : '';
         setStatus((name ? '已加载：' + name : '加载完成') + note);
+        if (objectsTotal && replaced < objectsTotal) {
+          console.warn('部分公式未能转换：' + replaced + '/' + objectsTotal);
+        }
       } catch (err) {
         console.error(err);
         setStatus('渲染失败');
