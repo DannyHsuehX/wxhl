@@ -199,22 +199,35 @@
        它引用的 WMF 预览图浏览器也画不出来。
        这里做两件事：把 <w:object> 改写成 docx-preview 认得的 <w:pict>，
        并把每个 WMF 解码成 SVG，渲染完再换进页面。 */
-    /* ---- 解码包内所有 WMF 公式预览图 ---- */
-    async function decodeWmfImages(zip) {
-      const svgByPath = Object.create(null);
+    /* ---- 为包内每个公式预览图构建可显示的元素 ----
+       WMF（老式 MathType/公式编辑器 3.0）：浏览器画不出，解码成 SVG。
+       位图（PNG/JPG/GIF，新版 MathType「以图片导出」）：浏览器原生支持，
+       直接用 data URL 内联 <img>，不必再解码。
+       两种预览存法对应不同年份/保存方式，一份卷子往往只用其中一种。 */
+    async function buildDisplays(zip) {
+      const displayByPath = Object.create(null);
       const paths = Object.keys(zip.files).filter(function (p) {
-        return /word\/media\/[^/]+\.wmf$/i.test(p) && !zip.files[p].dir;
+        return /word\/media\/[^/]+\.(wmf|png|jpe?g|gif)$/i.test(p) && !zip.files[p].dir;
       });
       for (const path of paths) {
         try {
-          const bytes = await zip.files[path].async('uint8array');
-          const decoded = window.WmfToSvg && window.WmfToSvg.decode(bytes);
-          if (decoded && decoded.svg) svgByPath[path] = decoded.svg;
+          if (/\.wmf$/i.test(path)) {
+            const bytes = await zip.files[path].async('uint8array');
+            const decoded = window.WmfToSvg && window.WmfToSvg.decode(bytes);
+            if (decoded && decoded.svg) displayByPath[path] = decoded.svg;
+          } else {
+            const subtype = /\.png$/i.test(path) ? 'png'
+              : /\.gif$/i.test(path) ? 'gif'
+              : 'jpeg';
+            const b64 = await zip.files[path].async('base64');
+            displayByPath[path] =
+              '<img src="data:image/' + subtype + ';base64,' + b64 + '" alt="" />';
+          }
         } catch (e) {
-          console.warn('WMF 解码失败：', path, e);
+          console.warn('公式预览图处理失败：', path, e);
         }
       }
-      return svgByPath;
+      return displayByPath;
     }
 
     /* ---- 从 rels 解析 Id -> Target。属性顺序不固定，逐个 Relationship 解析 ---- */
@@ -232,8 +245,9 @@
 
     /* ---- 把 <w:object> 改写成 <w:pict>，并埋下 --wmf-idx 标记 ----
        标签可能带属性（如 w:dxaOrig），v:shape 的 id 也不一定是第一个属性，
-       所以正则都放宽到「任意属性 + 顺序不限」，否则换份卷子公式会静默消失。 */
-    function rewriteObjects(xml, relMap, svgByPath, order) {
+       所以正则都放宽到「任意属性 + 顺序不限」，否则换份卷子公式会静默消失。
+       displayByPath 已统一 WMF（SVG）与位图（<img>）两种预览。 */
+    function rewriteObjects(xml, relMap, displayByPath, order) {
       const OBJECT_RE = /<w:object\b[^>]*>([\s\S]*?)<\/w:object>/g;
       const SHAPE_RE = /<v:shape\b[^>]*\bid="_x0000_i[^"]*"[^>]*>[\s\S]*?<\/v:shape>/;
       const TOTAL_RE = /<w:object\b/g;
@@ -247,14 +261,14 @@
                      || /<v:imagedata[^>]*\br:embed="([^"]+)"/.exec(shape[0]);
         const target = idMatch ? relMap[idMatch[1]] : null;
         const mediaPath = target ? 'word/' + target.replace(/^\.\//, '') : null;
-        const svg = mediaPath ? svgByPath[mediaPath] : null;
-        if (!svg) return all;
+        const display = mediaPath ? displayByPath[mediaPath] : null;
+        if (!display) return all;
 
         // 在 style 里埋序号标记：docx-preview 会把 VML 的 style 原样透传到生成的
         // <svg> 上，渲染后能精确找回每个公式该占的位置 —— 页眉/装饰里的其它 VML
         // 元素会把「按 DOM 顺序推断」挤偏一格。
         const idx = order.length;
-        order.push(svg);
+        order.push(display);
         const stMatch = /\sstyle="([^"]*)"/.exec(shape[0]);
         const shape2 = stMatch
           ? shape[0].replace(stMatch[0], ' style="' + stMatch[1] + ';--wmf-idx:' + idx + ';"')
@@ -271,7 +285,7 @@
        它引用的 WMF 预览图浏览器也画不出来。 */
     async function prepareDocx(file) {
       const zip = await JSZip.loadAsync(file);
-      const svgByPath = await decodeWmfImages(zip);
+      const displayByPath = await buildDisplays(zip);
       const order = [];
       let objectsTotal = 0;
 
@@ -286,7 +300,7 @@
           ? parseRels(await zip.file(relPath).async('string'))
           : Object.create(null);
 
-        const out = rewriteObjects(xml, relMap, svgByPath, order);
+        const out = rewriteObjects(xml, relMap, displayByPath, order);
         objectsTotal += out.total;
         if (out.xml !== xml) zip.file(partPath, out.xml);
       }
